@@ -137,6 +137,13 @@ enum SyncV2Bootstrap {
     /// Idempotent — running twice is harmless.
     @MainActor
     static func startIfEnabled() async {
+        guard SharedContainerStore.isICloudContainerEntitled() else {
+            logger.warning("[SyncCore] CloudKit container entitlement absent (self-signed ordinary certificate) — keeping iCloud Sync disabled")
+            if UserDefaults.standard.bool(forKey: "cloudSync.v2.enabled") {
+                UserDefaults.standard.set(false, forKey: "cloudSync.v2.enabled")
+            }
+            return
+        }
         guard isEnabled else {
             logger.debug("[SyncCore] v2 disabled (flag off) — staying on v1")
             return

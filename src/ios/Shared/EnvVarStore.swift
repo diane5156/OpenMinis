@@ -340,7 +340,23 @@ final class EnvVarStore: ObservableObject {
             EnvVarRedactor.invalidateCache()
             return true
         }
-        logger.error("Keychain save failed for \(key): OSStatus \(status) — prior value left intact")
+        // Fallback to local non-synchronizable Keychain for self-signed ordinary certificates
+        let localMatch: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: key,
+        ]
+        var localStatus = SecItemUpdate(localMatch as CFDictionary, attrs as CFDictionary)
+        if localStatus == errSecItemNotFound {
+            var localAdd = localMatch
+            localAdd.merge(attrs) { _, new in new }
+            localStatus = SecItemAdd(localAdd as CFDictionary, nil)
+        }
+        if localStatus == errSecSuccess {
+            EnvVarRedactor.invalidateCache()
+            return true
+        }
+        logger.error("Keychain save failed for \(key): syncStatus=\(status) localStatus=\(localStatus) — prior value left intact")
         return false
     }
 

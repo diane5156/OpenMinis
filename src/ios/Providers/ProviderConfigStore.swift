@@ -3636,7 +3636,11 @@ enum ProviderKeychainHelper {
         addQuery[kSecValueData as String] = Data(key.utf8)
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         addQuery[kSecAttrSynchronizable as String] = true
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        var addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        if addStatus != errSecSuccess {
+            addQuery.removeValue(forKey: kSecAttrSynchronizable as String)
+            addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        }
         // Stamp the local save time for iCloud LWW conflict resolution.
         stampAPIKeySavedAt(Date(), instanceId: instanceId)
         AppLogger(category: "Keychain").info("write apiKey instanceId=\(instanceId.prefix(8)) keyLen=\(key.count) addStatus=\(addStatus) caller=\(caller)")
@@ -3754,7 +3758,11 @@ enum ProviderKeychainHelper {
         addQuery[kSecValueData as String] = data
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         addQuery[kSecAttrSynchronizable as String] = true
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        var status = SecItemAdd(addQuery as CFDictionary, nil)
+        if status != errSecSuccess {
+            addQuery.removeValue(forKey: kSecAttrSynchronizable as String)
+            status = SecItemAdd(addQuery as CFDictionary, nil)
+        }
         if status != errSecSuccess {
             AppLogger(category: "Keychain").warning("write rawOAuthToken instanceId=\(instanceId.prefix(8)) status=\(status)")
         }
@@ -3796,7 +3804,11 @@ enum ProviderKeychainHelper {
         addQuery[kSecValueData as String] = data
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         addQuery[kSecAttrSynchronizable as String] = true
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        var addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        if addStatus != errSecSuccess {
+            addQuery.removeValue(forKey: kSecAttrSynchronizable as String)
+            addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        }
         AppLogger(category: "Keychain").info("write oauthToken instanceId=\(instanceId.prefix(8)) blobLen=\(data.count) addStatus=\(addStatus) caller=\(caller)")
         clearOAuthNeedsReauth(instanceId: instanceId)
         notifyAuthChanged(instanceId: instanceId)
@@ -3942,7 +3954,11 @@ enum ProviderKeychainHelper {
         addQuery[kSecValueData as String] = Data(value.utf8)
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         addQuery[kSecAttrSynchronizable as String] = true
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        var addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        if addStatus != errSecSuccess {
+            addQuery.removeValue(forKey: kSecAttrSynchronizable as String)
+            addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        }
         AppLogger(category: "Keychain").info("write oauthString instanceId=\(instanceId.prefix(8)) acct=\(account) valLen=\(value.count) addStatus=\(addStatus) caller=\(caller)")
         notifyAuthChanged(instanceId: instanceId)
     }

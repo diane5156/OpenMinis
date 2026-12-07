@@ -556,6 +556,11 @@ final class CloudSyncEngine: ObservableObject {
         // `$0.id != DeviceIdentity.deviceId` filter below would then treat our own
         // records as a peer's. Bail; the same handler runs again after unlock (and
         // `syncEngine == nil` still holds, so it starts properly then).
+        guard SharedContainerStore.isICloudContainerEntitled() else {
+            logger.warning("[CloudSync] CloudKit container entitlement absent (self-signed ordinary certificate) — disabling v1 CloudSyncEngine")
+            syncStatus = .disabled
+            return
+        }
         guard !DeviceIdentity.isProvisional else {
             logger.warning("[CloudSync] start deferred — device identity is provisional (keychain locked after reboot); will start after first unlock")
             return

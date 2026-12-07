@@ -215,6 +215,10 @@ struct MinisApp: App {
     @available(iOS 17.0, *)
     @MainActor
     private static func startSyncEngines() async {
+        guard SharedContainerStore.isICloudContainerEntitled() else {
+            lifecycleLog.info("[CloudSync] Skipping CloudKit startup — running with ordinary/self-signed certificate without iCloud container entitlement")
+            return
+        }
         await SyncV2Bootstrap.startIfEnabled()
         if !SyncV2Bootstrap.shouldPauseV1() {
             await CloudSyncEngine.shared.start()
@@ -813,6 +817,19 @@ struct MinisApp: App {
     }
 
     private static func registerFileProviderDomain() {
+        let preRoot = AIChatViewModel.minisAppGroupRoot
+        for sub in ["memory", "skills", "shared"] {
+            try? FileManager.default.createDirectory(
+                at: preRoot.appendingPathComponent(sub, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        SoulStore.ensureExists()
+        SoulStore.refreshCache()
+        guard SharedContainerStore.hasRealAppGroup && SharedContainerStore.hasBundledFileProviderExtension else {
+            lifecycleLog.info("[FileProvider] Skipping domain registration — self-signed build without App Group or FileProvider extension")
+            return
+        }
         logAppUpdateMarkerForFPTrace()
 
         // [T-ios-fp-mac-bootcrash] Circuit breaker, NOT a blanket disable.
@@ -1177,8 +1194,8 @@ struct MinisApp: App {
     /// 4. Old App Group MinisShared/ → App Group MinisFileProvider/shared/
     private static func migrateSharedDirToAppGroup() {
         let fm = FileManager.default
-        let library = fm.urls(for: .libraryDirectory, in: .userDomainMask).first!
-        let container = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.com.openminis.app")!
+        guard let library = fm.urls(for: .libraryDirectory, in: .userDomainMask).first else { return }
+        let container = SharedContainerStore.resolvedContainerURL
 
         let migrations: [(source: URL, dest: URL, label: String)] = [
             // Legacy Library/MinisChat/shared → new shared

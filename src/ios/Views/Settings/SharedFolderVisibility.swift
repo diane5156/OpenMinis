@@ -27,9 +27,7 @@ enum SharedFolderVisibility {
     private static let userDefaultsKeyPrefix = "fileProviderVisible."
 
     private static var store: UserDefaults {
-        // Prefer the App Group suite so the FileProvider extension sees the
-        // same values; fall back to standard if unavailable.
-        UserDefaults(suiteName: appGroupID) ?? .standard
+        SharedContainerStore.sharedDefaults ?? .standard
     }
 
     /// Whether the given folder name (e.g. "shared") is currently visible in Files.

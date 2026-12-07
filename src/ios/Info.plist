@@ -173,6 +173,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>minis</string>
+				<string>minisss</string>
 			</array>
 		</dict>
 		<dict>
