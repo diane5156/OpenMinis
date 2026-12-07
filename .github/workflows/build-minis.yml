@@ -1,0 +1,253 @@
+name: Build Minis (Android APK + iOS ESign Self-Sign IPA)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish APK & ESign IPA to GitHub Releases'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-minis-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bridge-verify:
+    name: Verify agy-acp-bridge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install aiohttp & run bridge integration tests
+        run: |
+          pip install --quiet aiohttp
+          python3 tools/agy-acp-bridge/test_bridge.py
+
+  android-apk:
+    name: Build Android arm64 APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Go (for rclone-mobile)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: deps/rclone-mobile/go.mod
+          cache-dependency-path: deps/rclone-mobile/go.sum
+
+      - name: Configure Android SDK, NDK r28+, and CMake 3.22.1
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "cmake;3.22.1" "platforms;android-36" >/dev/null
+          NDK_DIR="$(ls -d "$SDK"/ndk/29.* "$SDK"/ndk/28.* 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$NDK_DIR" ]; then
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;28.0.13004108" >/dev/null
+            NDK_DIR="$SDK/ndk/28.0.13004108"
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK_DIR"
+
+      - name: Cache Android native dependencies (PRoot + Alpine + rclone.aar)
+        id: cache-android-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            src/android/app/src/main/assets/proot-aarch64
+            src/android/app/src/main/assets/alpine-minirootfs.tar.gz
+            src/android/app/src/main/jniLibs/arm64-v8a
+            src/android/app/libs/rclone.aar
+          key: android-native-v1-${{ hashFiles('deps/build_proot.sh', 'deps/build_rclone_android.sh', 'scripts/prepare_android_sandbox.sh', 'deps/rclone-mobile/go.sum', '.gitmodules') }}
+
+      - name: Build Android native dependencies
+        if: steps.cache-android-deps.outputs.cache-hit != 'true'
+        run: |
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          gomobile init
+          ./deps/build_proot.sh
+          ./scripts/prepare_android_sandbox.sh
+          ./deps/build_rclone_android.sh
+          mkdir -p src/android/app/libs
+          cp deps/build/rclone/rclone.aar src/android/app/libs/
+
+      - name: Prepare Android customization config
+        run: |
+          cp src/android/app/provider-customization.properties.example \
+             src/android/app/provider-customization.properties
+
+      - name: Run Android unit test gates
+        working-directory: src/android
+        run: |
+          ./gradlew :app:testGithubDebugUnitTest --no-daemon \
+            --tests "com.openminis.app.network.NetworkCoverageTest" \
+            --tests "com.openminis.app.backup.RestoreProviderTypeToleranceTest" \
+            --tests "com.openminis.app.provider.EmptyKeyRefreshTest"
+
+      - name: Assemble Android Release APK & verify PRoot loaders
+        working-directory: src/android
+        run: |
+          ./gradlew :app:assembleGithubRelease --no-daemon
+          APK_PATH="$(find app/build/outputs/apk -name '*.apk' | head -n 1)"
+          test -n "$APK_PATH"
+          unzip -l "$APK_PATH" | grep -E "libproot\.so|libproot-loader\.so|libproot-loader32\.so"
+          cp "$APK_PATH" "$GITHUB_WORKSPACE/Minis-Android-arm64.apk"
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minis-Android-arm64-APK
+          path: Minis-Android-arm64.apk
+          if-no-files-found: error
+
+  ios-esign-ipa:
+    name: Build iOS ESign Self-Sign IPA
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Go (for rclone-mobile XCFramework)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: deps/rclone-mobile/go.mod
+          cache-dependency-path: deps/rclone-mobile/go.sum
+
+      - name: Prepare iOS customization config & run standalone unit test gates
+        run: |
+          cp src/ios/Configs/ProviderCustomization.xcconfig.example \
+             src/ios/Configs/ProviderCustomization.xcconfig
+          swift src/ios/MinisTests/Standalone/GeminiProviderUsageTests.swift
+          swift src/ios/MinisTests/Standalone/SSEIdleTimeoutTests.swift
+          swift src/ios/MinisTests/Standalone/GeminiProviderFactoryChokepointTests.swift
+          swift src/ios/MinisTests/Standalone/OpenCodeSessionHeaderTests.swift
+          swift src/ios/MinisTests/Standalone/FileProviderBootBreakerTests.swift
+          swift src/ios/MinisTests/Standalone/RestoreResultSeverityTests.swift
+
+      - name: Install Homebrew native build dependencies & Metal Toolchain
+        run: |
+          brew install ninja llvm libarchive pkg-config meson
+          xcrun -sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain || true
+
+      - name: Cache iOS native dependencies (LAME + FFmpeg + iSH + Alpine + Rclone)
+        id: cache-ios-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/lame-build
+            deps/frameworks
+            deps/libs
+            deps/include
+            deps/resources
+          key: ios-native-v1-${{ hashFiles('deps/build_lame.sh', 'deps/build_ffmpeg.sh', 'deps/build_ish.sh', 'deps/prepare_alpine_rootfs.sh', 'deps/build_rclone_ios.sh', 'deps/rclone-mobile/go.sum', '.gitmodules') }}
+
+      - name: Build iOS native dependencies
+        if: steps.cache-ios-deps.outputs.cache-hit != 'true'
+        run: |
+          export PKG_CONFIG_PATH="/opt/homebrew/opt/libarchive/lib/pkgconfig:/usr/local/opt/libarchive/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          ./deps/build_lame.sh
+          ./deps/build_ffmpeg.sh
+          ./deps/build_ish.sh
+          ./deps/prepare_alpine_rootfs.sh
+          ./deps/build_rclone_ios.sh
+
+      - name: Build unsigned iOS Release App & package ESign-ready IPA
+        run: |
+          xcodebuild \
+            -project src/ios/Minis.xcodeproj \
+            -scheme Minis \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Minis.app"
+          test -d "$APP_PATH"
+          rm -rf build/Payload
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/Minis.app
+          # Ensure zero PlugIns (.appex) or residual signatures remain so single-App-ID
+          # ordinary certificates in ESign (全能签) sign and install in one tap.
+          rm -rf build/Payload/Minis.app/PlugIns build/Payload/Minis.app/_CodeSignature
+          (cd build && ditto -c -k --sequesterRsrc --keepParent Payload "$GITHUB_WORKSPACE/Minis-iOS-ESign-SelfSign.ipa")
+          ls -lh "$GITHUB_WORKSPACE/Minis-iOS-ESign-SelfSign.ipa"
+
+      - name: Upload iOS ESign Self-Sign IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minis-iOS-ESign-SelfSign-IPA
+          path: Minis-iOS-ESign-SelfSign.ipa
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Direct Download Release
+    needs: [bridge-verify, android-apk, ios-esign-ipa]
+    if: >-
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Minis-Android-arm64-APK
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Minis-iOS-ESign-SelfSign-IPA
+          path: dist
+
+      - name: Create or update GitHub Release with direct APK & ESign IPA links
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            TITLE="OpenMinis ${TAG} (agy acp + ESign Self-Sign)"
+          else
+            TAG="agy-esign-latest"
+            TITLE="OpenMinis Latest Build (agy acp + ESign Ordinary-Cert Self-Sign)"
+          fi
+
+          NOTES="Dual-client OpenMinis build with official Antigravity CLI (\`agy acp\`) bridge integration and iOS ESign (全能签) ordinary-certificate self-signing adaptation (stripped restricted entitlements & extensions, automatic AppGroup/Keychain/CloudKit sandbox fallback, copy-mode \`.minisbak\` picker). Commit: ${GITHUB_SHA}."
+
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/Minis-Android-arm64.apk dist/Minis-iOS-ESign-SelfSign.ipa --clobber -R "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/Minis-Android-arm64.apk dist/Minis-iOS-ESign-SelfSign.ipa \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              -R "$GITHUB_REPOSITORY"
+          fi
