@@ -127,11 +127,18 @@ jobs:
 
   ios-esign-ipa:
     name: Build iOS ESign Self-Sign IPA
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Select Xcode 26.3
+        run: |
+          if [ -d /Applications/Xcode_26.3.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.3.app
+          fi
+          xcodebuild -version
 
       - name: Set up Go (for rclone-mobile XCFramework)
         uses: actions/setup-go@v5

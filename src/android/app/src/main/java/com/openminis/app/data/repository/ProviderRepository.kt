@@ -2849,12 +2849,12 @@ class ProviderRepository(private val context: Context) {
                     // query for a type this build cannot drive; the instance
                     // keeps whatever entries the restore brought with it.
                     ProviderType.antigravity -> {
-                        if (basePath.isNullOrBlank()) {
+                        if (baseURL.isBlank()) {
                             LLMModel.allAntigravity
                         } else {
                             com.openminis.app.provider.antigravity.AntigravityModelsApi.fetchModels(
                                 accessToken = apiKey,
-                                baseURL = basePath,
+                                baseURL = baseURL,
                                 context = context,
                                 forceRefresh = forceRefresh,
                                 netTag = netTag,
