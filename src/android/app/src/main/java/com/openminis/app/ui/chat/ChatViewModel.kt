@@ -6230,6 +6230,8 @@ class ChatViewModel(
         // that is not OpenCode-bound.
         (currentProvider as? com.openminis.app.provider.openai.OpenAIProvider)
             ?.sessionId = session.id
+        (currentProvider as? com.openminis.app.provider.antigravity.AntigravityProvider)
+            ?.sessionId = session.id
         // "New Chat in Group": file the just-promoted draft into its folder.
         // Unconditional (vs iOS setFolderIfUnfiled) — the session is seconds
         // old and nothing else can have filed it yet.

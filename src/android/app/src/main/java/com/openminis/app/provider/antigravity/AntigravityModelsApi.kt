@@ -2,87 +2,65 @@ package com.openminis.app.provider.antigravity
 
 import android.content.Context
 import com.openminis.app.data.model.LLMModel
+import com.openminis.app.provider.MinisUserAgent
 import com.openminis.app.provider.ModelsDevApi
 import com.openminis.app.provider.ProviderModelsCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * Antigravity models API — mirrors iOS `AntigravityModelsAPI`.
  *
- * Antigravity exposes its model catalog via a POST to
- * `<baseURL>/v1internal:fetchAvailableModels`. The response has shown up in
- * two shapes across versions:
- *   - **Dict**: `{"models": {"gemini-3-pro-high": {"displayName": ...}, ...}}`
- *   - **Array**: `{"models": [{"name": "gemini-3-pro-high", "displayName": ...}, ...]}`
- *
- * Both are accepted. On total failure across all candidate base URLs (and
- * empty cache) the caller is returned an empty list — provider wiring layer
- * should fall back to a curated list if one gets added to `LLMModel`.
- *
- * **Scaffolding only**: there's no Antigravity `ProviderType` in Android yet,
- * so this API has no runtime consumer. It lands here so the OAuth + provider
- * code that will wire it later has a stable surface to call.
+ * Queries the user's self-hosted `agy-acp-bridge` (`GET <baseURL>/acp/models`),
+ * which runs `agy models` on the host and returns the live model catalog.
  */
 object AntigravityModelsApi {
-    private const val USER_AGENT = "antigravity/1.107.0 android/aarch64"
     private val client = OkHttpClient()
     private val cache = ProviderModelsCache("antigravity")
 
-    /**
-     * Fetch Antigravity's model list from [baseURL]. Returns empty list on
-     * hard failure. When [context] is provided, results are cached for 7
-     * days at `cacheDir/models-cache/antigravity/<sha256>.json`.
-     */
     suspend fun fetchModels(
         accessToken: String,
         baseURL: String,
         context: Context? = null,
         forceRefresh: Boolean = false,
-        // [FEAT-261021-16] The instance's Settings > Network tag (prov:<id>);
-        // null follows the default route.
         netTag: String? = null,
     ): List<LLMModel> = withContext(Dispatchers.IO) {
-        val cacheKey = baseURL + "|" + accessToken
+        val trimmedBase = baseURL.trim().trimEnd('/')
+        if (trimmedBase.isEmpty()) return@withContext emptyList()
+
+        val cacheKey = "$trimmedBase|$accessToken"
         if (context != null && !forceRefresh) {
             cache.load(context, cacheKey)?.let { return@withContext it }
         }
 
-        val request = Request.Builder()
-            .url("${baseURL.trimEnd('/')}/v1internal:fetchAvailableModels")
-            .post("{}".toRequestBody("application/json".toMediaType()))
-            .header("Authorization", "Bearer $accessToken")
-            .header("User-Agent", USER_AGENT)
-            .header("X-Client-Name", "antigravity")
-            .header("X-Client-Version", "1.107.0")
+        val path = if (forceRefresh) "acp/models?refresh=1" else "acp/models"
+        val reqBuilder = Request.Builder()
+            .url("$trimmedBase/$path")
+            .get()
+            .header("User-Agent", MinisUserAgent.DEFAULT)
             .header("Accept", "application/json")
-            .build()
+        val trimmedToken = accessToken.trim()
+        if (trimmedToken.isNotEmpty()) {
+            reqBuilder.header("Authorization", "Bearer $trimmedToken")
+        }
 
         val response = try {
-            com.openminis.app.network.NetworkHttp.client(netTag, client).newCall(request).execute()
+            com.openminis.app.network.NetworkHttp.client(netTag, client).newCall(reqBuilder.build()).execute()
         } catch (_: Exception) {
             return@withContext emptyList()
         }
 
-        val body = response.body?.string() ?: run {
-            response.close()
-            return@withContext emptyList()
-        }
-
+        val body = response.use { it.body?.string() } ?: return@withContext emptyList()
         if (!response.isSuccessful) {
             if (context != null && (response.code == 401 || response.code == 403)) {
                 cache.invalidate(context, cacheKey)
             }
-            response.close()
             return@withContext emptyList()
         }
-        response.close()
 
         val models = try {
             parseModels(JSONObject(body))
@@ -102,23 +80,37 @@ object AntigravityModelsApi {
 
         when (modelsField) {
             is JSONObject -> {
-                // Dict format: key = model id, value = metadata object.
                 val keys = modelsField.keys()
                 while (keys.hasNext()) {
                     val id = keys.next()
                     val meta = modelsField.optJSONObject(id)
                     val displayName = meta?.optString("displayName", id) ?: id
-                    out.add(LLMModel(id = id, displayName = displayName, provider = "Antigravity"))
+                    out.add(
+                        LLMModel(
+                            id = id,
+                            displayName = displayName,
+                            provider = "Antigravity",
+                            supportsReasoning = true,
+                            inputModalities = listOf("text", "image"),
+                        ),
+                    )
                 }
             }
             is JSONArray -> {
-                // Array format: each entry has `name` (id) + `displayName`.
                 for (i in 0 until modelsField.length()) {
                     val obj = modelsField.optJSONObject(i) ?: continue
-                    val id = obj.optString("name").ifEmpty { obj.optString("id") }
+                    val id = obj.optString("id").ifEmpty { obj.optString("name") }
                     if (id.isEmpty()) continue
                     val displayName = obj.optString("displayName", id)
-                    out.add(LLMModel(id = id, displayName = displayName, provider = "Antigravity"))
+                    out.add(
+                        LLMModel(
+                            id = id,
+                            displayName = displayName,
+                            provider = "Antigravity",
+                            supportsReasoning = true,
+                            inputModalities = listOf("text", "image"),
+                        ),
+                    )
                 }
             }
         }

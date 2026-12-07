@@ -233,7 +233,18 @@ data class LLMModel(
 
         val allKimi = listOf(kimiK3, kimiK2)
 
-        val allModels = allAnthropic + allGemini + allOpenAI + allOpenRouter + allXAI + allKimi
+        val allAntigravity = listOf(
+            LLMModel("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)", "Antigravity", supportsReasoning = true, inputModalities = listOf("text", "image")),
+            LLMModel("gemini-4-neon-high", "Gemini 4 Neon (High)", "Antigravity", supportsReasoning = true, inputModalities = listOf("text", "image")),
+            LLMModel("gemini-4-neon-medium", "Gemini 4 Neon (Medium)", "Antigravity", supportsReasoning = true, inputModalities = listOf("text", "image")),
+            LLMModel("gemini-4-neon-low", "Gemini 4 Neon (Low)", "Antigravity", supportsReasoning = true, inputModalities = listOf("text", "image")),
+            LLMModel("gemini-4-carbon-high", "Gemini 4 Carbon (High)", "Antigravity", supportsReasoning = true, inputModalities = listOf("text", "image")),
+            LLMModel("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)", "Antigravity", supportsReasoning = true, inputModalities = listOf("text", "image")),
+            LLMModel("gemini-4-carbon-low", "Gemini 4 Carbon (Low)", "Antigravity", supportsReasoning = true, inputModalities = listOf("text", "image")),
+            LLMModel("gemini-pro-orchestrator-neon", "Gemini Pro Orchestrator Neon", "Antigravity", supportsReasoning = true, inputModalities = listOf("text", "image")),
+        )
+
+        val allModels = allAnthropic + allGemini + allOpenAI + allOpenRouter + allXAI + allKimi + allAntigravity
 
         /**
          * Heuristic display-name formatter for API model ids.

@@ -74,11 +74,9 @@ class RestoreProviderTypeToleranceTest {
     }
 
     @Test
-    fun `openAIResponses is usable, antigravity is not`() {
-        // openAIResponses routes through the OpenAI provider with the Responses
-        // endpoint forced on, so a restored instance actually works.
+    fun `openAIResponses and antigravity are usable, unsupported is not`() {
         assertTrue(ProviderType.openAIResponses.isUsable)
-        assertTrue(!ProviderType.antigravity.isUsable)
+        assertTrue(ProviderType.antigravity.isUsable)
         assertTrue(!ProviderType.unsupported.isUsable)
     }
 

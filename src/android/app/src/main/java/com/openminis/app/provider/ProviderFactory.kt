@@ -7,6 +7,7 @@ import com.openminis.app.data.model.ProviderCredential
 import com.openminis.app.data.model.ProviderInstance
 import com.openminis.app.data.model.ProviderType
 import com.openminis.app.provider.anthropic.AnthropicProvider
+import com.openminis.app.provider.antigravity.AntigravityProvider
 import com.openminis.app.provider.gemini.GeminiProvider
 import com.openminis.app.provider.openai.OpenAIProvider
 
@@ -282,7 +283,14 @@ object ProviderFactory {
             // build) whose provider Android cannot speak. Fail with a clear
             // credential error rather than constructing a provider that would
             // emit malformed requests. iOS throws FactoryError here likewise.
-            ProviderType.antigravity, ProviderType.unsupported -> {
+            ProviderType.antigravity -> {
+                AntigravityProvider(
+                    apiKey = apiKey,
+                    model = model,
+                    basePath = basePath ?: "http://127.0.0.1:18790",
+                )
+            }
+            ProviderType.unsupported -> {
                 throw com.openminis.app.data.model.LLMError.InvalidApiKey()
             }
         }
@@ -309,6 +317,7 @@ object ProviderFactory {
         // Set here rather than per-branch so every OpenAI-compatible path is
         // covered by one line.
         (provider as? OpenAIProvider)?.sessionId = sessionId
+        (provider as? AntigravityProvider)?.sessionId = sessionId
         // [T-android-model-custom-params] Per-model request tuning. Set here,
         // beside the other post-construction wiring, so every OpenAI-compatible
         // branch is covered by one line. `takeIf { !it.isEmpty }` keeps the

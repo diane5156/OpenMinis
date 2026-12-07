@@ -87,8 +87,8 @@ enum class ProviderType(val displayName: String) {
             // openAIResponses included: it routes through the OpenAI provider
             // with the Responses endpoint forced on.
             anthropic, gemini, openAI, openRouter, xAI, kimiCode, openAIResponses,
-            githubCopilot -> true
-            antigravity, unsupported -> false
+            githubCopilot, antigravity -> true
+            unsupported -> false
         }
 
     val builtInModels: List<LLMModel>
@@ -99,12 +99,13 @@ enum class ProviderType(val displayName: String) {
             openRouter -> LLMModel.allOpenRouter
             xAI -> LLMModel.allXAI
             kimiCode -> LLMModel.allKimi
+            antigravity -> LLMModel.allAntigravity
             // No built-in catalog for the decode-only types; models restored
             // alongside the instance still appear as custom entries.
             // [T-copilot-provider] Copilot's catalog is fetched live from
             // /models — a hardcoded list would offer models the signed-in
             // account may not be entitled to.
-            githubCopilot, openAIResponses, antigravity, unsupported -> emptyList()
+            githubCopilot, openAIResponses, unsupported -> emptyList()
         }
 
     companion object {
@@ -343,7 +344,7 @@ data class ProviderInstance(
     val allowsEmptyAPIKey: Boolean
         get() = credentialType == ProviderCredential.apiKey &&
             !customBaseURL.isNullOrBlank() &&
-            (providerType == ProviderType.openAI || providerType == ProviderType.anthropic)
+            (providerType == ProviderType.openAI || providerType == ProviderType.anthropic || providerType == ProviderType.antigravity)
 
     /**
      * [T-android-image-endpoint-mode] Whether the "Image Generation" endpoint
@@ -383,7 +384,7 @@ data class ProviderInstance(
      */
     val supportsCustomThinkingRules: Boolean
         get() = when (providerType) {
-            ProviderType.anthropic, ProviderType.gemini -> false
+            ProviderType.anthropic, ProviderType.gemini, ProviderType.antigravity -> false
             else -> {
                 val codexOAuth = credentialType == ProviderCredential.oauth &&
                     customBaseURL.isNullOrBlank()

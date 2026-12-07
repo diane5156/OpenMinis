@@ -183,6 +183,7 @@ private val providerDisplayOrder = listOf(
     ProviderType.openAI,
     ProviderType.anthropic,
     ProviderType.gemini,
+    ProviderType.antigravity,
     ProviderType.xAI,
     ProviderType.kimiCode,
     ProviderType.openRouter,
@@ -210,7 +211,7 @@ private fun providerIcon(type: ProviderType): Pair<ImageVector, Color> = when (t
     // package / newer build; never offered in addableProviderTypes, but the
     // icon helper is also used to render an already-restored instance.
     ProviderType.openAIResponses -> Icons.Default.Hub to Color(0xFF4CAF50)
-    ProviderType.antigravity,
+    ProviderType.antigravity -> Icons.Default.Terminal to Color(0xFFFF9800)
     ProviderType.unsupported -> Icons.Default.Cloud to Color(0xFF9E9E9E)
 }
 
@@ -294,25 +295,22 @@ private fun ChooseProviderScreen(
                 }
                 // Describe which vendors each protocol supports, rather than a
                 // raw built-in model count.
-                val subtitleRes = when (type) {
-                    ProviderType.openAI -> R.string.add_provider_subtitle_openai
-                    ProviderType.anthropic -> R.string.add_provider_subtitle_anthropic
-                    ProviderType.gemini -> R.string.add_provider_subtitle_gemini
-                    ProviderType.openRouter -> R.string.add_provider_subtitle_openrouter
-                    ProviderType.xAI -> R.string.add_provider_subtitle_xai
-                    ProviderType.kimiCode -> R.string.add_provider_subtitle_kimi
-                    ProviderType.githubCopilot -> R.string.add_provider_subtitle_copilot
-                    // [T-android-provider-type-parity] Not offered for
-                    // creation; reuse the OpenAI copy for the Responses API and
-                    // a generic line for the undrivable types.
-                    ProviderType.openAIResponses -> R.string.add_provider_subtitle_openai
-                    ProviderType.antigravity,
-                    ProviderType.unsupported -> R.string.add_provider_subtitle_openai
+                val subtitleText = when (type) {
+                    ProviderType.openAI -> stringResource(R.string.add_provider_subtitle_openai)
+                    ProviderType.anthropic -> stringResource(R.string.add_provider_subtitle_anthropic)
+                    ProviderType.gemini -> stringResource(R.string.add_provider_subtitle_gemini)
+                    ProviderType.openRouter -> stringResource(R.string.add_provider_subtitle_openrouter)
+                    ProviderType.xAI -> stringResource(R.string.add_provider_subtitle_xai)
+                    ProviderType.kimiCode -> stringResource(R.string.add_provider_subtitle_kimi)
+                    ProviderType.githubCopilot -> stringResource(R.string.add_provider_subtitle_copilot)
+                    ProviderType.antigravity -> "Connect to your self-hosted Antigravity CLI (agy acp) bridge"
+                    ProviderType.openAIResponses,
+                    ProviderType.unsupported -> stringResource(R.string.add_provider_subtitle_openai)
                 }
                 val (icon, iconColor) = providerIcon(type)
                 SettingsRow(
                     title = displayTitle,
-                    subtitle = stringResource(subtitleRes),
+                    subtitle = subtitleText,
                     icon = icon,
                     iconColor = iconColor,
                     onClick = { onSelect(type) },
@@ -410,7 +408,7 @@ private fun apiKeyDescription(type: ProviderType): String = when (type) {
     // only); present because this helper is total over the enum.
     ProviderType.githubCopilot -> "GitHub Copilot requires signing in with GitHub"
     ProviderType.openAIResponses -> "Supports the OpenAI Responses API and compatible endpoints"
-    ProviderType.antigravity,
+    ProviderType.antigravity -> "Connect to your self-hosted Antigravity CLI (agy acp) bridge"
     ProviderType.unsupported -> "This provider type is not supported on Android"
 }
 
@@ -538,7 +536,7 @@ private fun ColumnScope.ApiKeyConfigSection(
     val scope = rememberCoroutineScope()
     var showApiKeyPlaintext by remember { mutableStateOf(false) }
     var appendV1Suffix by remember {
-        mutableStateOf(initialAppendV1 ?: (providerType != ProviderType.gemini))
+        mutableStateOf(initialAppendV1 ?: (providerType != ProviderType.gemini && providerType != ProviderType.antigravity))
     }
     // OpenAI API Format: false = Chat Completions, true = Responses API
     var useResponsesAPI by remember { mutableStateOf(false) }
@@ -554,7 +552,7 @@ private fun ColumnScope.ApiKeyConfigSection(
         // Unreachable: Copilot offers no API-key credential.
         ProviderType.githubCopilot -> ""
         ProviderType.openAIResponses -> "sk-..."
-        ProviderType.antigravity,
+        ProviderType.antigravity -> "Bridge Token..."
         ProviderType.unsupported -> "API Key..."
     }
     SettingsSection(
@@ -587,6 +585,7 @@ private fun ColumnScope.ApiKeyConfigSection(
             ProviderType.gemini -> "https://generativelanguage.googleapis.com/v1beta"
             ProviderType.anthropic -> "https://api.anthropic.com"
             ProviderType.openAI -> "https://api.openai.com"
+            ProviderType.antigravity -> "https://your-server.example/_agy_bridge"
             else -> "https://api.example.com"
         }
         // T-mimo-anthropic-endpoint-android: Anthropic third-party
@@ -699,7 +698,7 @@ private fun ColumnScope.ApiKeyConfigSection(
         // keep requiring a credential. Mirrors iOS AddProviderView.
         enabled = apiKey.isNotBlank() || (
             customBaseURL.isNotBlank() &&
-                (providerType == ProviderType.openAI || providerType == ProviderType.anthropic)
+                (providerType == ProviderType.openAI || providerType == ProviderType.anthropic || providerType == ProviderType.antigravity)
         ),
     ) {
         Text(stringResource(R.string.provider_list_add_provider))

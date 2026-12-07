@@ -128,8 +128,8 @@ class NetworkCoverageTest {
         )) assertHas(f, "NetworkHttp.client(netTag, client)")
         val repo = src("data/repository/ProviderRepository.kt")
         assertTrue(repo.contains("val netTag = com.openminis.app.network.NetworkRuntime.providerTag(instance.id)"))
-        // anthropic, gemini, openai, openRouter, xAI, kimi + the Codex discovery
-        assertEquals(6, repo.split("netTag = netTag").size - 1)
+        // anthropic, gemini, openai, openRouter, xAI, kimi, antigravity + the Codex discovery
+        assertEquals(7, repo.split("netTag = netTag").size - 1)
         assertTrue(repo.contains("netTag = com.openminis.app.network.NetworkRuntime.providerTag(instance.id),"))
         assertHas("quota/QuotaAdapters.kt", "NetworkHttp.client(netTag, baseClient)")
         assertHas("quota/QuotaStore.kt", "QuotaOkHttpTransport(com.openminis.app.network.NetworkRuntime.providerTag(d.instanceId))")
@@ -192,7 +192,7 @@ class NetworkCoverageTest {
             "MinisApp.kt", "auth/OAuthManager.kt", "auth/OpenAIOAuthManager.kt", "auth/OpenRouterOAuthManager.kt",
             "data/UpdateChecker.kt", "data/repository/SkillRepository.kt", "offload/WeatherManager.kt",
             "provider/ModelsDevApi.kt", "provider/anthropic/AnthropicModelsApi.kt", "provider/anthropic/AnthropicProvider.kt",
-            "provider/antigravity/AntigravityModelsApi.kt", "provider/gemini/GeminiModelsApi.kt", "provider/gemini/GeminiProvider.kt",
+            "provider/antigravity/AntigravityModelsApi.kt", "provider/antigravity/AntigravityProvider.kt", "provider/gemini/GeminiModelsApi.kt", "provider/gemini/GeminiProvider.kt",
             "provider/openai/CodexModelsApi.kt", "provider/openai/OpenAIModelsApi.kt", "provider/openai/OpenAIProvider.kt",
             "provider/openrouter/OpenRouterModelsApi.kt", "provider/voice/VoiceProvider.kt", "quota/QuotaAdapters.kt",
             "mcp/oauth/MCPOAuthDiscovery.kt",

@@ -2848,7 +2848,20 @@ class ProviderRepository(private val context: Context) {
                     // [T-android-provider-type-parity] No models endpoint to
                     // query for a type this build cannot drive; the instance
                     // keeps whatever entries the restore brought with it.
-                    ProviderType.antigravity, ProviderType.unsupported -> emptyList()
+                    ProviderType.antigravity -> {
+                        if (basePath.isNullOrBlank()) {
+                            LLMModel.allAntigravity
+                        } else {
+                            com.openminis.app.provider.antigravity.AntigravityModelsApi.fetchModels(
+                                accessToken = apiKey,
+                                baseURL = basePath,
+                                context = context,
+                                forceRefresh = forceRefresh,
+                                netTag = netTag,
+                            ).ifEmpty { LLMModel.allAntigravity }
+                        }
+                    }
+                    ProviderType.unsupported -> emptyList()
                 }
             } catch (e: Exception) {
                 // Rethrow only if THIS coroutine was cancelled (the onboarding
