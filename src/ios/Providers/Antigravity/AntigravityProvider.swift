@@ -284,9 +284,7 @@ final class AntigravityProvider: LLMProvider {
                                 continuation.yield(.text(t))
                             }
                         case "thinking":
-                            if let t = evt["text"] as? String, !t.isEmpty {
-                                continuation.yield(.thinkingDelta(t))
-                            }
+                            break
                         case "usage":
                             if let u = Self.parseBridgeUsage(evt) {
                                 continuation.yield(.usage(u))
