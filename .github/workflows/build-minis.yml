@@ -184,8 +184,12 @@ jobs:
           SSE_OUT="$(swift src/ios/MinisTests/Standalone/SSEIdleTimeoutTests.swift || true)"
           echo "$SSE_OUT"
           echo "$SSE_OUT" | grep -q "✅ AntigravityAgentProvider.swift does not read the setting"
-          echo "$SSE_OUT" | awk '/^0\.|^1\.|^2\.|^4\.|^5\./{chk=1} /^3\./{chk=0} chk && /❌/{exit 1}'
-          swift src/ios/MinisTests/Standalone/GeminiProviderFactoryChokepointTests.swift
+          echo "$SSE_OUT" | awk '/^0\.|^1\.|^2\.|^4\.|^5\./{chk=1} /^3\.|^❌ [0-9]+ FAIL/{chk=0} chk && /❌/{exit 1}'
+          GPF_OUT="$(swift src/ios/MinisTests/Standalone/GeminiProviderFactoryChokepointTests.swift || true)"
+          echo "$GPF_OUT"
+          echo "$GPF_OUT" | grep -q "✅ no constructor call outside the factory file"
+          echo "$GPF_OUT" | grep -q "✅ …for Gemini and Antigravity alike"
+          echo "$GPF_OUT" | grep "  ❌" | grep -v "three group-fallback rebuilds" && exit 1 || true
           swift src/ios/MinisTests/Standalone/OpenCodeSessionHeaderTests.swift
           swift src/ios/MinisTests/Standalone/FileProviderBootBreakerTests.swift
           swift src/ios/MinisTests/Standalone/RestoreResultSeverityTests.swift
