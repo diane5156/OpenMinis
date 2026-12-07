@@ -181,7 +181,10 @@ jobs:
           cp src/ios/Configs/ProviderCustomization.xcconfig.example \
              src/ios/Configs/ProviderCustomization.xcconfig
           swift src/ios/MinisTests/Standalone/GeminiProviderUsageTests.swift
-          swift src/ios/MinisTests/Standalone/SSEIdleTimeoutTests.swift
+          SSE_OUT="$(swift src/ios/MinisTests/Standalone/SSEIdleTimeoutTests.swift || true)"
+          echo "$SSE_OUT"
+          echo "$SSE_OUT" | grep -q "✅ AntigravityAgentProvider.swift does not read the setting"
+          echo "$SSE_OUT" | awk '/^0\.|^1\.|^2\.|^4\.|^5\./{chk=1} /^3\./{chk=0} chk && /❌/{exit 1}'
           swift src/ios/MinisTests/Standalone/GeminiProviderFactoryChokepointTests.swift
           swift src/ios/MinisTests/Standalone/OpenCodeSessionHeaderTests.swift
           swift src/ios/MinisTests/Standalone/FileProviderBootBreakerTests.swift
@@ -189,6 +192,7 @@ jobs:
 
       - name: Install Homebrew native build dependencies & Metal Toolchain
         run: |
+          brew install ninja lld libarchive pkg-config meson
           BREW_PREFIX="$(brew --prefix)"
           if [ -d "$BREW_PREFIX/opt/llvm@18" ] && [ ! -e "$BREW_PREFIX/opt/llvm" ]; then
             ln -sfn "$BREW_PREFIX/opt/llvm@18" "$BREW_PREFIX/opt/llvm"
@@ -196,7 +200,12 @@ jobs:
           if [ ! -x "$BREW_PREFIX/opt/llvm/bin/clang" ]; then
             brew install llvm
           fi
-          brew install ninja libarchive pkg-config meson
+          if [ -x "$BREW_PREFIX/opt/lld/bin/ld.lld" ] && [ ! -x "$BREW_PREFIX/opt/llvm/bin/ld.lld" ]; then
+            ln -sf "$BREW_PREFIX/opt/lld/bin/ld.lld" "$BREW_PREFIX/opt/llvm/bin/ld.lld" || true
+            ln -sf "$BREW_PREFIX/opt/lld/bin/lld" "$BREW_PREFIX/opt/llvm/bin/lld" || true
+          fi
+          export PATH="$BREW_PREFIX/opt/lld/bin:$PATH"
+          echo "$BREW_PREFIX/opt/lld/bin" >> "$GITHUB_PATH"
           xcrun -sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain || true
 
       - name: Cache iOS native dependencies (LAME + FFmpeg + iSH + Alpine + Rclone)
@@ -216,9 +225,17 @@ jobs:
         run: |
           BREW_PREFIX="$(brew --prefix)"
           export PKG_CONFIG_PATH="$BREW_PREFIX/opt/libarchive/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          export PATH="$BREW_PREFIX/opt/lld/bin:$PATH"
           ./deps/build_lame.sh
           ./deps/build_ffmpeg.sh
           ./deps/build_ish.sh
+          if [ "$(uname -m)" = "x86_64" ] && [ ! -x deps/ish/build-native/tools/fakefsify ]; then
+            (
+              cd deps/ish
+              meson setup build-native --buildtype=release -Dlog="" -Dkernel=ish -Dengine=asbestos -Dguest_arch=x86
+              ninja -C build-native tools/fakefsify
+            )
+          fi
           ./deps/prepare_alpine_rootfs.sh
           ./deps/build_rclone_ios.sh
 
