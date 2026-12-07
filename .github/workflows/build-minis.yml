@@ -96,10 +96,14 @@ jobs:
           mkdir -p src/android/app/libs
           cp deps/build/rclone/rclone.aar src/android/app/libs/
 
-      - name: Prepare Android customization config
+      - name: Prepare Android customization config & JVM heap sizing
         run: |
           cp src/android/app/provider-customization.properties.example \
              src/android/app/provider-customization.properties
+          cat >> src/android/gradle.properties << 'EOF'
+          org.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8
+          kotlin.daemon.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1024m
+          EOF
 
       - name: Run Android unit test gates
         working-directory: src/android
@@ -152,7 +156,7 @@ jobs:
 
   ios-esign-ipa:
     name: Build iOS ESign Self-Sign IPA
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
@@ -185,7 +189,14 @@ jobs:
 
       - name: Install Homebrew native build dependencies & Metal Toolchain
         run: |
-          brew install ninja llvm libarchive pkg-config meson
+          BREW_PREFIX="$(brew --prefix)"
+          if [ -d "$BREW_PREFIX/opt/llvm@18" ] && [ ! -e "$BREW_PREFIX/opt/llvm" ]; then
+            ln -sfn "$BREW_PREFIX/opt/llvm@18" "$BREW_PREFIX/opt/llvm"
+          fi
+          if [ ! -x "$BREW_PREFIX/opt/llvm/bin/clang" ]; then
+            brew install llvm
+          fi
+          brew install ninja libarchive pkg-config meson
           xcrun -sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain || true
 
       - name: Cache iOS native dependencies (LAME + FFmpeg + iSH + Alpine + Rclone)
@@ -203,7 +214,8 @@ jobs:
       - name: Build iOS native dependencies
         if: steps.cache-ios-deps.outputs.cache-hit != 'true'
         run: |
-          export PKG_CONFIG_PATH="/opt/homebrew/opt/libarchive/lib/pkgconfig:/usr/local/opt/libarchive/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          BREW_PREFIX="$(brew --prefix)"
+          export PKG_CONFIG_PATH="$BREW_PREFIX/opt/libarchive/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
           ./deps/build_lame.sh
           ./deps/build_ffmpeg.sh
           ./deps/build_ish.sh
