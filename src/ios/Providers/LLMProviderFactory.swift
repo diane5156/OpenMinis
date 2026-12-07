@@ -67,7 +67,7 @@ enum LLMProviderFactory {
         case .openAI:
             return openCode(makeOpenAIProvider(instance: instance, model: entry.model))
         case .antigravity:
-            return await makeAntigravityProvider(instance: instance, model: entry.model)
+            return await makeAntigravityProvider(instance: instance, model: entry.model, resolveSessionId: resolveSessionId)
         case .openRouter:
             return openCode(makeOpenRouterProvider(instance: instance, model: entry.model))
         case .openAIResponses:
@@ -444,7 +444,23 @@ enum LLMProviderFactory {
         }
     }
 
-    static func makeAntigravityProvider(instance: ProviderInstance, model: LLMModel) async -> AntigravityProvider {
+    static func makeAntigravityProvider(
+        instance: ProviderInstance,
+        model: LLMModel,
+        resolveSessionId: @escaping @Sendable () -> String? = { nil }
+    ) async -> AntigravityProvider {
+        if instance.credentialType == .apiKey || instance.effectiveCustomBaseURL != nil {
+            let key = ProviderKeychainHelper.loadAPIKey(instanceId: instance.id)
+                ?? ProviderKeychainHelper.loadOAuthString(instanceId: instance.id, account: "manual-oauth-token")
+                ?? ""
+            let base = instance.effectiveCustomBaseURL ?? "http://127.0.0.1:18790"
+            return AntigravityProvider(
+                bridgeToken: key,
+                bridgeBaseURL: base,
+                resolveSessionId: resolveSessionId,
+                model: model
+            )
+        }
         let iid = instance.id
         if AntigravityOAuthManager.shared.projectID(instanceId: iid) == nil {
             await AntigravityOAuthManager.shared.discoverProjectIfNeeded(instanceId: iid)

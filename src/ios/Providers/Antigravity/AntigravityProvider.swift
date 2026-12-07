@@ -3,9 +3,23 @@ import os.log
 
 private let logger = AppLogger(category: "AntigravityProvider")
 
-/// LLMProvider implementation for Antigravity (Cloud Code) models.
-/// Routes requests through the daily-cloudcode-pa.googleapis.com endpoints
-/// using the Antigravity request envelope format.
+/// Stream events emitted by `agy-acp-bridge` (`POST /acp/turn`).
+enum AgyBridgeStreamEvent {
+    case model(String)
+    case thinking(String)
+    case text(String)
+    case toolCall(id: String, name: String, args: [String: Any])
+    case usage(LLMUsage)
+    case done(AgentStopReason)
+}
+
+/// LLMProvider implementation for Antigravity.
+///
+/// Supports two modes:
+/// 1. **Official `agy-acp-bridge` mode** (`isAgyBridgeMode == true`, configured with API Key / Bridge URL):
+///    Connects to a self-hosted `agy-acp-bridge` driving the official `agy acp` CLI (ACP v1) with
+///    stateful conversation binding and reverse loopback MCP tool execution.
+/// 2. **Legacy OAuth envelope mode** (retained for backward compatibility & wire-format unit tests).
 final class AntigravityProvider: LLMProvider {
     let name = "Antigravity"
     var model: LLMModel
@@ -13,15 +27,34 @@ final class AntigravityProvider: LLMProvider {
     private let authTokenProvider: () async throws -> String
     var projectID: String?
 
-    /// Stable session ID for the lifetime of this provider instance.
+    /// Official `agy-acp-bridge` configuration (non-nil when running in `agy acp` bridge mode).
+    let bridgeBaseURL: String?
+    let resolveSessionId: @Sendable () -> String?
+    var isAgyBridgeMode: Bool { bridgeBaseURL != nil }
+
+    /// Stable session ID for legacy single-instance envelope fallback.
     private let sessionId = UUID().uuidString
 
-    /// Cloud Code base URL resolved during project discovery.
+    /// Cloud Code base URL resolved during legacy project discovery.
     var activeBaseURL: String = AntigravityOAuthManager.cloudCodeBaseURLs[0]
 
     init(oauthTokenProvider: @escaping () async throws -> String, model: LLMModel) {
         self.model = model
         self.authTokenProvider = oauthTokenProvider
+        self.bridgeBaseURL = nil
+        self.resolveSessionId = { nil }
+    }
+
+    init(
+        bridgeToken: String,
+        bridgeBaseURL: String,
+        resolveSessionId: @escaping @Sendable () -> String?,
+        model: LLMModel
+    ) {
+        self.model = model
+        self.authTokenProvider = { bridgeToken }
+        self.bridgeBaseURL = bridgeBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.resolveSessionId = resolveSessionId
     }
 
     // MARK: - LLMProvider
@@ -32,6 +65,14 @@ final class AntigravityProvider: LLMProvider {
         maxTokens: Int,
         temperature: Double?
     ) async throws -> LLMResponse {
+        if let bridgeBase = bridgeBaseURL {
+            return try await sendBridgeMessage(
+                bridgeBase: bridgeBase,
+                messages: messages,
+                systemPrompt: systemPrompt
+            )
+        }
+
         let innerBody = buildInnerBody(messages: messages, systemPrompt: systemPrompt, maxTokens: maxTokens, temperature: temperature)
         let envelope = wrapEnvelope(innerBody)
         let request = try await buildRequest(path: "generateContent", body: envelope)
@@ -61,6 +102,14 @@ final class AntigravityProvider: LLMProvider {
         maxTokens: Int,
         temperature: Double?
     ) async throws -> AsyncThrowingStream<LLMStreamChunk, Error> {
+        if let bridgeBase = bridgeBaseURL {
+            return try await streamBridgeSimpleMessage(
+                bridgeBase: bridgeBase,
+                messages: messages,
+                systemPrompt: systemPrompt
+            )
+        }
+
         let innerBody = buildInnerBody(messages: messages, systemPrompt: systemPrompt, maxTokens: maxTokens, temperature: temperature)
         let envelope = wrapEnvelope(innerBody)
         let request = try await buildRequest(path: "streamGenerateContent?alt=sse", body: envelope)
@@ -109,7 +158,254 @@ final class AntigravityProvider: LLMProvider {
         }
     }
 
-    // MARK: - Tool-Use Streaming (for agent loop)
+    // MARK: - Official `agy-acp-bridge` Transport (`POST /acp/turn`)
+
+    private func buildBridgeTurnRequest(bridgeBase: String, body: [String: Any], stream: Bool) async throws -> URLRequest {
+        let urlString = URLBuilding.join(bridgeBase, "acp/turn")
+        guard let url = URL(string: urlString) else {
+            throw LLMError.providerError(message: "Invalid agy-acp-bridge URL: \(urlString)")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 600
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(stream ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
+        request.setValue(MinisUserAgent.default, forHTTPHeaderField: "User-Agent")
+
+        let token = try await authTokenProvider().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        return request
+    }
+
+    private func buildSimpleBridgePayload(
+        messages: [LLMMessage],
+        systemPrompt: String?,
+        stream: Bool
+    ) -> [String: Any] {
+        var seedHistory: [[String: Any]] = []
+        var promptBlocks: [[String: Any]] = []
+
+        if let last = messages.last {
+            for msg in messages.dropLast() {
+                seedHistory.append([
+                    "role": msg.role == .user ? "user" : "assistant",
+                    "text": msg.content,
+                ])
+            }
+            if !last.content.isEmpty {
+                promptBlocks.append(["type": "text", "text": last.content])
+            }
+            for img in last.images {
+                promptBlocks.append([
+                    "type": "image",
+                    "mimeType": img.mimeType,
+                    "data": img.data.base64EncodedString(),
+                ])
+            }
+        }
+        if promptBlocks.isEmpty {
+            promptBlocks.append(["type": "text", "text": "Continue."])
+        }
+
+        var body: [String: Any] = [
+            "one_off": true,
+            "stream": stream,
+            "model": model.id,
+            "kind": "prompt",
+            "prompt": promptBlocks,
+            "seed_history": seedHistory,
+        ]
+        if let sid = OpenCodeChannel.normalizedSessionId(resolveSessionId()) {
+            body["session_id"] = sid
+        }
+        if let sys = systemPrompt, !sys.isEmpty {
+            body["system_prompt"] = sys
+        }
+        return body
+    }
+
+    private func sendBridgeMessage(
+        bridgeBase: String,
+        messages: [LLMMessage],
+        systemPrompt: String?
+    ) async throws -> LLMResponse {
+        let body = buildSimpleBridgePayload(messages: messages, systemPrompt: systemPrompt, stream: false)
+        let request = try await buildBridgeTurnRequest(bridgeBase: bridgeBase, body: body, stream: false)
+        #if DEBUG
+        logFullRequest(request)
+        #endif
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try checkHTTPResponse(response, data: data)
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        let text = json["text"] as? String ?? ""
+        let stopReason = json["stop_reason"] as? String ?? "end_turn"
+        let usage = (json["usage"] as? [String: Any]).flatMap { Self.parseBridgeUsage($0) }
+        return LLMResponse(text: text, stopReason: stopReason, usage: usage)
+    }
+
+    private func streamBridgeSimpleMessage(
+        bridgeBase: String,
+        messages: [LLMMessage],
+        systemPrompt: String?
+    ) async throws -> AsyncThrowingStream<LLMStreamChunk, Error> {
+        let body = buildSimpleBridgePayload(messages: messages, systemPrompt: systemPrompt, stream: true)
+        let request = try await buildBridgeTurnRequest(bridgeBase: bridgeBase, body: body, stream: true)
+        #if DEBUG
+        logFullRequest(request)
+        #endif
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        try await checkStreamHTTPResponse(response, bytes: bytes)
+
+        return AsyncThrowingStream { continuation in
+            let task = Task { [self] in
+                var started = false
+                var stopReason = "end_turn"
+                do {
+                    for try await line in bytes.lines {
+                        guard !Task.isCancelled else { break }
+                        guard line.hasPrefix("data:") else { continue }
+                        let raw = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                        guard let jsonData = raw.data(using: .utf8),
+                              let evt = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+                              let type = evt["type"] as? String else { continue }
+
+                        if !started {
+                            continuation.yield(.started)
+                            started = true
+                        }
+
+                        switch type {
+                        case "text":
+                            if let t = evt["text"] as? String, !t.isEmpty {
+                                continuation.yield(.text(t))
+                            }
+                        case "thinking":
+                            if let t = evt["text"] as? String, !t.isEmpty {
+                                continuation.yield(.thinkingDelta(t))
+                            }
+                        case "usage":
+                            if let u = Self.parseBridgeUsage(evt) {
+                                continuation.yield(.usage(u))
+                            }
+                        case "error":
+                            let msg = evt["message"] as? String ?? "Antigravity ACP error"
+                            throw LLMError.providerError(message: msg)
+                        case "done":
+                            stopReason = evt["stop_reason"] as? String ?? "end_turn"
+                        default:
+                            break
+                        }
+                    }
+                    continuation.yield(.finished(stopReason: stopReason))
+                    continuation.finish()
+                } catch {
+                    if !Task.isCancelled {
+                        continuation.finish(throwing: mapError(error))
+                    }
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func streamBridgeAgentTurn(
+        body: [String: Any]
+    ) async throws -> AsyncThrowingStream<AgyBridgeStreamEvent, Error> {
+        guard let bridgeBase = bridgeBaseURL else {
+            throw LLMError.providerError(message: "Antigravity bridge Base URL is not configured")
+        }
+        let request = try await buildBridgeTurnRequest(bridgeBase: bridgeBase, body: body, stream: true)
+        #if DEBUG
+        logFullRequest(request)
+        #endif
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        try await checkStreamHTTPResponse(response, bytes: bytes)
+
+        return AsyncThrowingStream { continuation in
+            let task = Task { [self] in
+                var sawDone = false
+                do {
+                    for try await line in bytes.lines {
+                        guard !Task.isCancelled else { break }
+                        guard line.hasPrefix("data:") else { continue }
+                        let raw = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                        guard let jsonData = raw.data(using: .utf8),
+                              let evt = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+                              let type = evt["type"] as? String else { continue }
+
+                        switch type {
+                        case "model":
+                            if let m = evt["model"] as? String, !m.isEmpty {
+                                continuation.yield(.model(m))
+                            }
+                        case "thinking":
+                            if let t = evt["text"] as? String, !t.isEmpty {
+                                continuation.yield(.thinking(t))
+                            }
+                        case "text":
+                            if let t = evt["text"] as? String, !t.isEmpty {
+                                continuation.yield(.text(t))
+                            }
+                        case "tool_call":
+                            if let name = evt["name"] as? String, !name.isEmpty {
+                                let id = sanitizeToolId((evt["id"] as? String) ?? UUID().uuidString)
+                                let args = evt["args"] as? [String: Any] ?? [:]
+                                continuation.yield(.toolCall(id: id, name: name, args: args))
+                            }
+                        case "usage":
+                            if let u = Self.parseBridgeUsage(evt) {
+                                continuation.yield(.usage(u))
+                            }
+                        case "error":
+                            let msg = evt["message"] as? String ?? "Antigravity ACP error"
+                            throw LLMError.providerError(message: msg)
+                        case "done":
+                            sawDone = true
+                            let reasonRaw = evt["stop_reason"] as? String ?? "end_turn"
+                            let reason: AgentStopReason = switch reasonRaw {
+                            case "tool_use": .toolUse
+                            case "max_tokens": .maxTokens
+                            default: .endTurn
+                            }
+                            continuation.yield(.done(reason))
+                        default:
+                            break
+                        }
+                    }
+                    if !sawDone {
+                        continuation.yield(.done(.endTurn))
+                    }
+                    continuation.finish()
+                } catch {
+                    if !Task.isCancelled {
+                        continuation.finish(throwing: mapError(error))
+                    }
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    static func parseBridgeUsage(_ json: [String: Any]) -> LLMUsage? {
+        let inp = json["input_tokens"] as? Int ?? 0
+        let out = json["output_tokens"] as? Int ?? 0
+        let think = json["thinking_tokens"] as? Int ?? 0
+        let cache = json["cache_read_tokens"] as? Int ?? 0
+        guard inp > 0 || out > 0 || think > 0 || cache > 0 else { return nil }
+        let meta: [String: Any] = [
+            "promptTokenCount": inp + cache,
+            "candidatesTokenCount": out,
+            "thoughtsTokenCount": think,
+            "cachedContentTokenCount": cache,
+        ]
+        return GeminiProvider.parseUsageMetadata(meta)
+    }
+
+    // MARK: - Legacy Tool-Use Streaming (for backward compatibility)
 
     func streamWithTools(
         contents: [[String: Any]],
@@ -223,13 +519,9 @@ final class AntigravityProvider: LLMProvider {
 
     private func minimalThinkingConfig() -> [String: Any] {
         let id = model.id.lowercased()
-
-        // Claude models: no thinkingConfig (not supported by Cloud Code for Claude).
-        // Thinking models (e.g. claude-opus-4-6-thinking) use server-side defaults.
         if id.contains("claude") {
             return [:]
         }
-
         if id.contains("gemini-3") {
             if id.contains("flash") {
                 return ["thinkingLevel": "minimal"]
@@ -246,10 +538,9 @@ final class AntigravityProvider: LLMProvider {
         return ["thinkingBudget": 0]
     }
 
-    /// Thinking config when user explicitly enables thinking mode.
     private func elevatedThinkingConfig(level: ThinkingLevel) -> [String: Any] {
         let id = model.id.lowercased()
-        if id.contains("claude") { return [:] }  // Claude uses Anthropic-native thinking
+        if id.contains("claude") { return [:] }
         if id.contains("gemini-3") {
             let geminiLevel: String = switch level {
             case .off: "minimal"; case .low: "low"; case .medium: "medium"; case .high, .xhigh, .max, .ultra: "high"
@@ -306,8 +597,6 @@ final class AntigravityProvider: LLMProvider {
         return body
     }
 
-    /// Wrap inner request body in the Antigravity Cloud Code envelope.
-    /// Matches the format used by the Antigravity IDE / antigravity-claude-proxy.
     private func wrapEnvelope(_ inner: [String: Any]) -> [String: Any] {
         var request = inner
         request["sessionId"] = sessionId
@@ -338,29 +627,23 @@ final class AntigravityProvider: LLMProvider {
         request.setValue("1.107.0", forHTTPHeaderField: "X-Client-Version")
         request.setValue("gl-node/18.18.2 fire/0.8.6 grpc/1.10.x", forHTTPHeaderField: "x-goog-api-client")
 
-        // Streaming endpoints need text/event-stream accept header
         if path.contains("stream") {
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         } else {
             request.setValue("application/json", forHTTPHeaderField: "Accept")
         }
 
-        // Claude thinking models need this header (either -thinking suffix or user-enabled thinking)
         let lid = model.id.lowercased()
         if lid.contains("claude") && (lid.contains("thinking") || thinkingEnabled) {
             request.setValue("interleaved-thinking-2025-05-14", forHTTPHeaderField: "anthropic-beta")
         }
 
-        // sortedKeys: stable byte-level prefix so server-side prompt caches can
-        // match across calls (Antigravity routes to multiple upstreams, some of
-        // which use prefix-based caching).
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
         return request
     }
 
     // MARK: - Response Parsing
 
-    /// Unwrap Antigravity envelope: `{ "response": { "candidates": [...] } }`.
     private func unwrapResponse(_ json: [String: Any]) -> [String: Any] {
         if let inner = json["response"] as? [String: Any] {
             return inner
@@ -398,10 +681,7 @@ final class AntigravityProvider: LLMProvider {
         return (text, functionCalls)
     }
 
-    /// [GH#384] Antigravity speaks the same Gemini `usageMetadata` protocol, so
-    /// it shares GeminiProvider's parser rather than keeping the copy-pasted
-    /// version that had the same two defects (thinking tokens dropped, cache
-    /// never read). See `GeminiProvider.parseUsageMetadata` for the reasoning.
+    /// [GH#384] Shares `GeminiProvider.parseUsageMetadata`.
     private func extractUsage(_ json: [String: Any]) -> LLMUsage? {
         let effective = unwrapResponse(json)
         guard let usage = effective["usageMetadata"] as? [String: Any] else { return nil }
@@ -411,7 +691,6 @@ final class AntigravityProvider: LLMProvider {
     private func parseStreamChunk(_ json: [String: Any]) -> [GeminiStreamEvent] {
         var events: [GeminiStreamEvent] = []
         let effective = unwrapResponse(json)
-        // [T-agent-model-identity] The served model, as the API names it.
         if let mv = effective["modelVersion"] as? String, !mv.isEmpty {
             events.append(.responseModel(mv))
         }
@@ -464,7 +743,6 @@ final class AntigravityProvider: LLMProvider {
             finishReason = first["finishReason"] as? String
         }
 
-        // Map to GeminiProvider.ParsedFunctionCall for GeminiGenerateResponse compatibility
         let mappedCalls = functionCalls.map {
             GeminiProvider.ParsedFunctionCall(functionCall: $0.functionCall, thoughtSignature: $0.thoughtSignature)
         }

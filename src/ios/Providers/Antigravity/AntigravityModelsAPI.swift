@@ -6,8 +6,54 @@ private let logger = AppLogger(category: "AntigravityModelsAPI")
 
 enum AntigravityModelsAPI {
 
-    /// Fetch available models from the Antigravity Cloud Code endpoint.
-    /// Tries each base URL in fallback order.
+    /// Fetch available models from a self-hosted `agy-acp-bridge` (`GET <baseURL>/acp/models`).
+    static func fetchBridgeModels(
+        apiKey: String,
+        baseURL: String,
+        forceRefresh: Bool = false
+    ) async throws -> [LLMModel] {
+        let cacheKey = "bridge|\(baseURL)|\(apiKey)"
+        if !forceRefresh, let cached = AntigravityModelsCache.load(credential: cacheKey) {
+            logger.info("Returning \(cached.count) cached agy-acp-bridge models")
+            return cached
+        }
+
+        let path = forceRefresh ? "acp/models?refresh=1" : "acp/models"
+        let urlString = URLBuilding.join(baseURL, path)
+        guard let url = URL(string: urlString) else {
+            throw LLMError.providerError(message: "Invalid agy-acp-bridge URL: \(urlString)")
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(MinisUserAgent.default, forHTTPHeaderField: "User-Agent")
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty {
+            request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+        }
+
+        logger.info("GET \(urlString)")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+        let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"
+
+        guard (200..<300).contains(statusCode) else {
+            if statusCode == 401 || statusCode == 403 {
+                throw LLMError.invalidAPIKey(detail: "agy-acp-bridge HTTP \(statusCode): \(String(responseBody.prefix(200)))")
+            }
+            throw LLMError.providerError(message: "Failed to fetch agy-acp-bridge models (HTTP \(statusCode))")
+        }
+
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        let parsed = parseModelsPayload(json, markSupportsReasoning: true)
+        if !parsed.isEmpty {
+            AntigravityModelsCache.save(parsed, credential: cacheKey)
+        }
+        return parsed
+    }
+
+    /// Fetch available models from the legacy Antigravity Cloud Code endpoint.
     static func fetchModels(oauthToken: String, projectID: String, forceRefresh: Bool = false) async throws -> [LLMModel] {
         if !forceRefresh, let cached = AntigravityModelsCache.load(credential: oauthToken) {
             logger.info("Returning \(cached.count) cached Antigravity models")
@@ -26,7 +72,6 @@ enum AntigravityModelsAPI {
             }
         }
 
-        // Empty response: return last-known-good or built-in list
         if let cached = AntigravityModelsCache.load(credential: oauthToken) {
             logger.info("All endpoints failed — returning last-known-good cache (\(cached.count) models)")
             return cached
@@ -35,7 +80,7 @@ enum AntigravityModelsAPI {
         return LLMModel.allAntigravity
     }
 
-    /// Fetch models using built-in list (when no OAuth token or project is available yet).
+    /// Fetch models using built-in list (when no endpoint or token is available yet).
     static func fetchModelsBuiltIn() -> [LLMModel] {
         LLMModel.allAntigravity
     }
@@ -53,21 +98,12 @@ enum AntigravityModelsAPI {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = "{}".data(using: .utf8)
 
-        logger.info("POST \(urlString)")
-
         let (data, response) = try await URLSession.shared.data(for: request)
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? -1
         let responseBody = String(data: data, encoding: .utf8) ?? "<binary>"
 
-        logger.info("Response status: \(statusCode)")
-
         guard (200..<300).contains(statusCode) else {
-            #if DEBUG
-            logger.error("Antigravity models API error — status \(statusCode): \(responseBody.prefix(500))")
-            #else
-            logger.error("Antigravity models API error — status \(statusCode)")
-            #endif
             if statusCode == 401 || statusCode == 403 {
                 throw LLMError.invalidAPIKey(detail: "Antigravity HTTP \(statusCode): \(String(responseBody.prefix(200)))")
             }
@@ -75,25 +111,29 @@ enum AntigravityModelsAPI {
         }
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        return parseModelsPayload(json, markSupportsReasoning: false)
+    }
 
-        // Response format: { "models": { "model-id": { "displayName": "...", "quotaInfo": {...} }, ... } }
-        // Also handle array format as fallback: { "models": [ { "name": "model-id", ... } ] }
+    private static func parseModelsPayload(_ json: [String: Any], markSupportsReasoning: Bool) -> [LLMModel] {
         let models: [LLMModel]
         if let modelsDict = json["models"] as? [String: Any] {
             models = modelsDict.compactMap { (modelId, value) -> LLMModel? in
                 let info = value as? [String: Any]
                 let displayName = info?["displayName"] as? String ?? modelId
-                return LLMModel(id: modelId, displayName: displayName, provider: "Antigravity")
+                var m = LLMModel(id: modelId, displayName: displayName, provider: "Antigravity")
+                if markSupportsReasoning { m.supportsReasoning = true }
+                return m
             }.sorted { $0.id < $1.id }
-            logger.info("Fetched \(modelsDict.count) Antigravity models (dict format)")
         } else if let modelsArray = json["models"] as? [[String: Any]] {
             models = modelsArray.compactMap { item -> LLMModel? in
-                guard let modelId = item["name"] as? String ?? item["modelId"] as? String else { return nil }
+                guard let modelId = (item["id"] as? String) ?? (item["name"] as? String) ?? (item["modelId"] as? String),
+                      !modelId.isEmpty else { return nil }
                 let id = modelId.replacingOccurrences(of: "models/", with: "")
                 let displayName = item["displayName"] as? String ?? id
-                return LLMModel(id: id, displayName: displayName, provider: "Antigravity")
+                var m = LLMModel(id: id, displayName: displayName, provider: "Antigravity")
+                if markSupportsReasoning { m.supportsReasoning = true }
+                return m
             }
-            logger.info("Fetched \(modelsArray.count) Antigravity models (array format)")
         } else {
             logger.warning("No 'models' in response — keys: \(Array(json.keys).joined(separator: ", "))")
             return []

@@ -262,7 +262,7 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
               let base = customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
               !base.isEmpty else { return false }
         switch providerType {
-        case .openAI, .openAIResponses, .anthropic:
+        case .openAI, .openAIResponses, .anthropic, .antigravity:
             return true
         default:
             return false

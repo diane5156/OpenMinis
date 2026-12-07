@@ -3216,8 +3216,15 @@ final class ProviderConfigStore: ObservableObject {
             return try await OpenAIModelsAPI.fetchModelsOAuth(
                 instanceId: instance.id, forceRefresh: forceRefresh)
         case (.antigravity, .apiKey):
-            // Antigravity only supports OAuth
-            return ModelsDevAPI.enrichModels(AntigravityModelsAPI.fetchModelsBuiltIn())
+            guard let customBase else {
+                return ModelsDevAPI.enrichModels(AntigravityModelsAPI.fetchModelsBuiltIn())
+            }
+            let key = ProviderKeychainHelper.loadAPIKey(instanceId: instance.id) ?? ""
+            return try await AntigravityModelsAPI.fetchBridgeModels(
+                apiKey: key,
+                baseURL: customBase,
+                forceRefresh: forceRefresh
+            )
         case (.antigravity, .oauth):
             let token = try await AntigravityOAuthManager.shared.validAccessToken(instanceId: instance.id)
             let projectID = AntigravityOAuthManager.shared.projectID(instanceId: instance.id) ?? ""

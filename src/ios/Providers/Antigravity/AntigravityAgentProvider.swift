@@ -23,6 +23,15 @@ final class AntigravityAgentProvider: AgentProvider {
         maxTokens: Int,
         thinkingLevel: ThinkingLevel
     ) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        if provider.isAgyBridgeMode {
+            return try await streamBridgeAgent(
+                messages: messages,
+                systemPrompt: systemPrompt,
+                tools: tools,
+                thinkingLevel: thinkingLevel
+            )
+        }
+
         let geminiContents = convertMessages(messages)
         let geminiTools = convertTools(tools)
 
@@ -43,11 +52,6 @@ final class AntigravityAgentProvider: AgentProvider {
             let task = Task {
                 var emittedTextStart = false
                 var hasToolCalls = false
-                // [T-gemini-thinking-persist] Same gap as GeminiAgentProvider
-                // (shared GeminiStreamEvent): thoughts arrived only as
-                // `.thinkingDelta`, which paints the UI but never reaches the
-                // `reasoning_content` column, so the thinking block vanished on
-                // reload. Accumulate and emit once at the terminal event.
                 var reasoningAccumulator = ""
                 var emittedReasoning = false
 
@@ -104,7 +108,6 @@ final class AntigravityAgentProvider: AgentProvider {
                             continuation.yield(.done(stopReason: hasToolCalls ? .toolUse : .endTurn))
                         }
                     }
-                    // Stream closed with no terminal event — keep the thoughts.
                     flushReasoning()
                     continuation.finish()
                 } catch {
@@ -112,6 +115,249 @@ final class AntigravityAgentProvider: AgentProvider {
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    // MARK: - Official `agy-acp-bridge` Agent Loop Integration
+
+    private func streamBridgeAgent(
+        messages: [AgentMessage],
+        systemPrompt: String?,
+        tools: [AgentToolDefinition],
+        thinkingLevel: ThinkingLevel
+    ) async throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        let body = buildBridgeAgentPayload(
+            messages: messages,
+            systemPrompt: systemPrompt,
+            tools: tools,
+            thinkingLevel: thinkingLevel
+        )
+        let stream: AsyncThrowingStream<AgyBridgeStreamEvent, Error>
+        do {
+            stream = try await provider.streamBridgeAgentTurn(body: body)
+        } catch {
+            throw provider.mapError(error)
+        }
+
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                var emittedTextStart = false
+                var hasToolCalls = false
+                var reasoningAccumulator = ""
+                var emittedReasoning = false
+                var emittedDone = false
+
+                func flushReasoning() {
+                    guard !emittedReasoning, !reasoningAccumulator.isEmpty else { return }
+                    emittedReasoning = true
+                    continuation.yield(.reasoningContent(reasoningAccumulator))
+                }
+
+                do {
+                    for try await event in stream {
+                        switch event {
+                        case .model(let m):
+                            continuation.yield(.responseModel(m))
+
+                        case .thinking(let text):
+                            reasoningAccumulator += text
+                            continuation.yield(.thinkingDelta(text))
+
+                        case .text(let text):
+                            if !emittedTextStart {
+                                continuation.yield(.contentBlockStart(.text))
+                                emittedTextStart = true
+                            }
+                            continuation.yield(.textDelta(text))
+
+                        case .toolCall(let id, let name, let args):
+                            emittedTextStart = false
+                            hasToolCalls = true
+                            continuation.yield(.contentBlockStart(.toolUse(id: id, name: name)))
+                            continuation.yield(.toolCallComplete(id: id, name: name, args: args, metadata: nil))
+
+                        case .usage(let u):
+                            continuation.yield(.usage(u))
+
+                        case .done(let reason):
+                            emittedDone = true
+                            flushReasoning()
+                            continuation.yield(.done(stopReason: hasToolCalls ? .toolUse : reason))
+                        }
+                    }
+                    flushReasoning()
+                    if !emittedDone {
+                        continuation.yield(.done(stopReason: hasToolCalls ? .toolUse : .endTurn))
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: self.provider.mapError(error))
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func buildBridgeAgentPayload(
+        messages: [AgentMessage],
+        systemPrompt: String?,
+        tools: [AgentToolDefinition],
+        thinkingLevel: ThinkingLevel
+    ) -> [String: Any] {
+        var toolNameMap: [String: String] = [:]
+        for msg in messages {
+            for part in msg.parts {
+                if case .toolUse(let id, let name, _, _) = part {
+                    toolNameMap[id] = name
+                }
+            }
+        }
+
+        let sid = OpenCodeChannel.normalizedSessionId(provider.resolveSessionId())
+        let isOneOff = (sid == nil)
+
+        var kind = "prompt"
+        var promptBlocks: [[String: Any]] = []
+        var toolResultsPayload: [[String: Any]] = []
+        var historyMessages = Array(messages.dropLast())
+
+        if let last = messages.last {
+            let hasToolResults = last.role == .user && last.parts.contains {
+                if case .toolResult = $0 { return true }
+                return false
+            }
+
+            if hasToolResults {
+                kind = "tool_results"
+                for part in last.parts {
+                    switch part {
+                    case .toolResult(let id, let name, let content, let isError, let imageData, let imageMimeType, _, _, _):
+                        let resolvedName = (!name.isEmpty ? name : toolNameMap[id]) ?? "tool"
+                        var item: [String: Any] = [
+                            "id": id,
+                            "name": resolvedName,
+                            "content": content,
+                            "is_error": isError,
+                        ]
+                        if let data = imageData {
+                            item["image"] = [
+                                "mimeType": imageMimeType ?? "image/jpeg",
+                                "data": data.base64EncodedString(),
+                            ]
+                        }
+                        toolResultsPayload.append(item)
+                    case .text(let text) where !text.isEmpty:
+                        promptBlocks.append(["type": "text", "text": text])
+                    case .imageData(let data, let mimeType, _):
+                        promptBlocks.append([
+                            "type": "image",
+                            "mimeType": mimeType,
+                            "data": data.base64EncodedString(),
+                        ])
+                    default:
+                        break
+                    }
+                }
+            } else {
+                for part in last.parts {
+                    switch part {
+                    case .text(let text) where !text.isEmpty:
+                        promptBlocks.append(["type": "text", "text": text])
+                    case .imageData(let data, let mimeType, _):
+                        promptBlocks.append([
+                            "type": "image",
+                            "mimeType": mimeType,
+                            "data": data.base64EncodedString(),
+                        ])
+                    default:
+                        break
+                    }
+                }
+            }
+        } else {
+            historyMessages = []
+        }
+
+        if kind == "prompt" && promptBlocks.isEmpty {
+            promptBlocks.append(["type": "text", "text": "Continue."])
+        }
+
+        let seedHistory: [[String: Any]] = historyMessages.compactMap { msg in
+            var chunks: [String] = []
+            for part in msg.parts {
+                switch part {
+                case .text(let t) where !t.isEmpty:
+                    chunks.append(t)
+                case .toolUse(_, let name, let input, _):
+                    chunks.append(GeminiAgentProvider.narratedToolCall(name: name, input: input))
+                case .toolResult(let id, let name, let content, _, _, _, _, _, _):
+                    let resolved = (!name.isEmpty ? name : toolNameMap[id]) ?? "tool"
+                    chunks.append(GeminiAgentProvider.narratedToolResult(name: resolved, content: content))
+                default:
+                    break
+                }
+            }
+            let combined = chunks.joined(separator: "\n")
+            guard !combined.isEmpty else { return nil }
+            return [
+                "role": msg.role == .user ? "user" : "assistant",
+                "text": combined,
+            ]
+        }
+
+        var body: [String: Any] = [
+            "one_off": isOneOff,
+            "stream": true,
+            "model": model.id,
+            "thinking_level": thinkingLevel.rawValue,
+            "kind": kind,
+            "prompt": promptBlocks,
+            "seed_history": seedHistory,
+            "tools": convertBridgeTools(tools),
+        ]
+        if let sid {
+            body["session_id"] = sid
+        }
+        if !toolResultsPayload.isEmpty {
+            body["tool_results"] = toolResultsPayload
+        }
+        if let sys = systemPrompt, !sys.isEmpty {
+            body["system_prompt"] = sys
+        }
+        return body
+    }
+
+    private func convertBridgeTools(_ tools: [AgentToolDefinition]) -> [[String: Any]] {
+        tools.map { tool in
+            var properties: [String: [String: Any]] = [:]
+            for (name, param) in tool.parameters {
+                if let schema = param.schema {
+                    var prop = schema.jsonSchema(uppercaseTypes: false, bounds: true)
+                    prop["description"] = param.description
+                    properties[name] = prop
+                    continue
+                }
+                var prop: [String: Any] = [
+                    "type": param.type.rawValue,
+                    "description": param.description,
+                ]
+                if let enumValues = param.enumValues {
+                    prop["enum"] = enumValues
+                }
+                properties[name] = prop
+            }
+            var inputSchema: [String: Any] = [
+                "type": "object",
+                "properties": properties,
+            ]
+            if !tool.required.isEmpty {
+                inputSchema["required"] = tool.required
+            }
+            return [
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": inputSchema,
+            ]
         }
     }
 
@@ -221,8 +467,6 @@ final class AntigravityAgentProvider: AgentProvider {
         tools.map { tool in
             var properties: [String: [String: Any]] = [:]
             for (name, param) in tool.parameters {
-                // [T-user-ask] A structured param renders its nested schema in
-                // the Gemini dialect (upper-case types, no array bounds).
                 if let schema = param.schema {
                     var prop = schema.jsonSchema(uppercaseTypes: true, bounds: false)
                     prop["description"] = param.description

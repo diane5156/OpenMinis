@@ -244,7 +244,7 @@ struct AddProviderView: View {
               !customBaseURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let type = selectedType else { return false }
         switch type {
-        case .openAI, .openAIResponses, .anthropic:
+        case .openAI, .openAIResponses, .anthropic, .antigravity:
             return true
         default:
             return false
@@ -461,7 +461,7 @@ struct AddProviderView: View {
             // your own risk", and `CopilotDeviceLoginSheet`'s consent page is
             // the gate that actually matters, since it stands between the user
             // and the first network call.
-            return $0 != .openAIResponses && $0 != .antigravity
+            return $0 != .openAIResponses
                 && !$0.isUnsupported
         }
     }
@@ -624,6 +624,9 @@ struct AddProviderView: View {
                     ForEach(creds, id: \.self) { cred in
                         Button {
                             selectedCredential = cred
+                            if type == .antigravity && cred == .apiKey {
+                                appendV1SuffixInput = false
+                            }
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: cred == .apiKey ? "key" : "person.badge.shield.checkmark")
@@ -793,9 +796,7 @@ struct AddProviderView: View {
                     Text("Your key is stored securely in the iOS Keychain and never leaves the device.")
                 }
 
-            if selectedType != .antigravity {
-                customBaseURLSection
-            }
+            customBaseURLSection
 
             // API Format picker for OpenAI provider (hidden for voice-only templates)
             if !enteredViaVoiceTemplate, selectedType == .openAI || selectedType == .openAIResponses {
@@ -992,6 +993,7 @@ struct AddProviderView: View {
         case .xAI: return "https://api.x.ai/v1"
         case .kimiCode: return "https://api.kimi.com/coding"
         case .githubCopilot: return CopilotConstants.apiBaseURL
+        case .antigravity: return "https://your-server.example/_agy_bridge"
         default: return "https://api.example.com"
         }
     }
@@ -1205,7 +1207,7 @@ struct AddProviderView: View {
         case .anthropic: return "sk-ant-..."
         case .gemini: return "Gemini API Key..."
         case .openAI: return "sk-..."
-        case .antigravity: return "API Key..."
+        case .antigravity: return "Bridge Token..."
         case .openRouter: return "sk-or-..."
         case .openAIResponses: return "sk-..."
         case .xAI: return "xai-..."
@@ -1241,7 +1243,7 @@ struct AddProviderView: View {
     private func availableCredentials(for type: ProviderType) -> [ProviderCredential] {
         switch type {
         case .antigravity:
-            return [.oauth]
+            return [.apiKey]
         // [T-copilot-oauth-only] Copilot has no API-key form. There is no key a
         // user can obtain for `api.githubcopilot.com`: the only credential is a
         // short-lived session token minted from a GitHub OAuth token, which is
@@ -1269,6 +1271,8 @@ struct AddProviderView: View {
             return AppLocalized("Supports OpenAI official API and third-party services like OpenRouter, MiniMax, etc.")
         case (.openAIResponses, .apiKey):
             return AppLocalized("Use an API key for a Responses API endpoint")
+        case (.antigravity, .apiKey):
+            return "Connect to your self-hosted Antigravity CLI (agy acp) bridge"
         case (_, .apiKey):
             return AppLocalized("Use an API key from your \(type.displayName) account")
         case (.anthropic, .oauth):

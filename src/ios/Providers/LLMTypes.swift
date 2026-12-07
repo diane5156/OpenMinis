@@ -320,7 +320,18 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
     static let agClaudeSonnet45Thinking = LLMModel(id: "claude-sonnet-4-5-thinking", displayName: "Claude Sonnet 4.5 Thinking", provider: "Antigravity")
     static let agClaudeSonnet45 = LLMModel(id: "claude-sonnet-4-5", displayName: "Claude Sonnet 4.5", provider: "Antigravity")
 
+    static let agyNeonXHigh = LLMModel(id: "gemini-4-neon-xhigh", displayName: "Gemini 4 Neon (XHigh)", provider: "Antigravity", supportsReasoning: true)
+    static let agyNeonHigh = LLMModel(id: "gemini-4-neon-high", displayName: "Gemini 4 Neon (High)", provider: "Antigravity", supportsReasoning: true)
+    static let agyNeonMedium = LLMModel(id: "gemini-4-neon-medium", displayName: "Gemini 4 Neon (Medium)", provider: "Antigravity", supportsReasoning: true)
+    static let agyNeonLow = LLMModel(id: "gemini-4-neon-low", displayName: "Gemini 4 Neon (Low)", provider: "Antigravity", supportsReasoning: true)
+    static let agyCarbonHigh = LLMModel(id: "gemini-4-carbon-high", displayName: "Gemini 4 Carbon (High)", provider: "Antigravity", supportsReasoning: true)
+    static let agyCarbonMedium = LLMModel(id: "gemini-4-carbon-medium", displayName: "Gemini 4 Carbon (Medium)", provider: "Antigravity", supportsReasoning: true)
+    static let agyCarbonLow = LLMModel(id: "gemini-4-carbon-low", displayName: "Gemini 4 Carbon (Low)", provider: "Antigravity", supportsReasoning: true)
+    static let agyProOrchestratorNeon = LLMModel(id: "gemini-pro-orchestrator-neon", displayName: "Gemini Pro Orchestrator Neon", provider: "Antigravity", supportsReasoning: true)
+
     static let allAntigravity: [LLMModel] = [
+        .agyNeonXHigh, .agyNeonHigh, .agyNeonMedium, .agyNeonLow,
+        .agyCarbonHigh, .agyCarbonMedium, .agyCarbonLow, .agyProOrchestratorNeon,
         .agGemini31ProHigh, .agGemini31ProLow,
         .agGemini3ProHigh, .agGemini3ProLow, .agGemini3ProImage, .agGemini3Flash,
         .agClaudeOpus46Thinking, .agClaudeSonnet46,

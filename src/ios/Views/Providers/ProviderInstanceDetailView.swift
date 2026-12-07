@@ -647,7 +647,7 @@ struct ProviderInstanceDetailView: View {
         case .anthropic: return "https://api.anthropic.com/v1"
         case .openAI:    return "https://api.openai.com/v1"
         case .gemini:    return "https://generativelanguage.googleapis.com/v1beta"
-        case .antigravity: return AppLocalized("Default")
+        case .antigravity: return "https://your-server.example/_agy_bridge"
         case .openRouter: return "https://openrouter.ai/api/v1"
         case .openAIResponses: return "https://api.openai.com/v1"
         case .xAI: return "https://api.x.ai/v1"
@@ -1279,7 +1279,7 @@ struct ProviderInstanceDetailView: View {
         case .xAI: return "xai-..."
         case .kimiCode: return "" // OAuth only
         case .githubCopilot: return "" // OAuth only
-        case .antigravity: return "API Key..."
+        case .antigravity: return "Bridge Token..."
         case .openRouter: return "sk-or-..."
         case .openAIResponses: return "sk-..."
         case .unsupported: return ""
