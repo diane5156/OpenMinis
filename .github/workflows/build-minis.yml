@@ -19,7 +19,7 @@ permissions:
 
 concurrency:
   group: build-minis-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   bridge-verify:
@@ -125,18 +125,44 @@ jobs:
           path: Minis-Android-arm64.apk
           if-no-files-found: error
 
+      - name: Publish Android APK to GitHub Release
+        if: >-
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            TITLE="OpenMinis ${TAG} (agy acp + ESign Self-Sign)"
+          else
+            TAG="agy-esign-latest"
+            TITLE="OpenMinis Latest Build (agy acp + ESign Ordinary-Cert Self-Sign)"
+          fi
+          NOTES="Dual-client OpenMinis build with official Antigravity CLI (\`agy acp\`) bridge integration and iOS ESign (全能签) ordinary-certificate self-signing adaptation. Commit: ${GITHUB_SHA}."
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" Minis-Android-arm64.apk --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" Minis-Android-arm64.apk \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              -R "$GITHUB_REPOSITORY" || gh release upload "$TAG" Minis-Android-arm64.apk --clobber -R "$GITHUB_REPOSITORY"
+          fi
+
   ios-esign-ipa:
     name: Build iOS ESign Self-Sign IPA
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Select Xcode 26.3
+      - name: Select Xcode 26.x
         run: |
-          if [ -d /Applications/Xcode_26.3.app ]; then
-            sudo xcode-select -s /Applications/Xcode_26.3.app
+          XCODE_26="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$XCODE_26" ]; then
+            sudo xcode-select -s "$XCODE_26"
           fi
           xcodebuild -version
 
@@ -216,25 +242,10 @@ jobs:
           path: Minis-iOS-ESign-SelfSign.ipa
           if-no-files-found: error
 
-  publish-release:
-    name: Publish Direct Download Release
-    needs: [bridge-verify, android-apk, ios-esign-ipa]
-    if: >-
-      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish_release)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Minis-Android-arm64-APK
-          path: dist
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: Minis-iOS-ESign-SelfSign-IPA
-          path: dist
-
-      - name: Create or update GitHub Release with direct APK & ESign IPA links
+      - name: Publish iOS ESign IPA to GitHub Release
+        if: >-
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -245,16 +256,13 @@ jobs:
             TAG="agy-esign-latest"
             TITLE="OpenMinis Latest Build (agy acp + ESign Ordinary-Cert Self-Sign)"
           fi
-
-          NOTES="Dual-client OpenMinis build with official Antigravity CLI (\`agy acp\`) bridge integration and iOS ESign (全能签) ordinary-certificate self-signing adaptation (stripped restricted entitlements & extensions, automatic AppGroup/Keychain/CloudKit sandbox fallback, copy-mode \`.minisbak\` picker). Commit: ${GITHUB_SHA}."
-
+          NOTES="Dual-client OpenMinis build with official Antigravity CLI (\`agy acp\`) bridge integration and iOS ESign (全能签) ordinary-certificate self-signing adaptation. Commit: ${GITHUB_SHA}."
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/Minis-Android-arm64.apk dist/Minis-iOS-ESign-SelfSign.ipa --clobber -R "$GITHUB_REPOSITORY"
-            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" -R "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" Minis-iOS-ESign-SelfSign.ipa --clobber -R "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" dist/Minis-Android-arm64.apk dist/Minis-iOS-ESign-SelfSign.ipa \
+            gh release create "$TAG" Minis-iOS-ESign-SelfSign.ipa \
               --target "$GITHUB_SHA" \
               --title "$TITLE" \
               --notes "$NOTES" \
-              -R "$GITHUB_REPOSITORY"
+              -R "$GITHUB_REPOSITORY" || gh release upload "$TAG" Minis-iOS-ESign-SelfSign.ipa --clobber -R "$GITHUB_REPOSITORY"
           fi
