@@ -33,7 +33,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from aiohttp import web
+from aiohttp import ClientConnectionError, web
 
 LOG = logging.getLogger("agy-acp-bridge")
 
@@ -301,12 +301,22 @@ class AgyACPSession:
             except Exception as exc:
                 LOG.debug("session/set_config_option(thought_level=%s) ignored: %s", thought_level, exc)
 
+    def _attach_event_queue(self, next_queue: Optional[asyncio.Queue[dict[str, Any]]]) -> None:
+        prev = self._event_queue
+        self._event_queue = next_queue
+        if prev is not None and prev is not next_queue:
+            try:
+                prev.put_nowait({"type": "_superseded"})
+            except Exception:
+                pass
+
     async def start_prompt(self, prompt_blocks: list[dict[str, Any]], queue: asyncio.Queue[dict[str, Any]]) -> None:
         if not self.acp_session_id:
             raise RuntimeError("ACP session not initialized")
+        self._attach_event_queue(None)
         if self._prompt_task and not self._prompt_task.done():
             await self.cancel_turn()
-        self._event_queue = queue
+        self._attach_event_queue(queue)
         self._yielded_batch.clear()
 
         async def _runner() -> None:
@@ -318,15 +328,15 @@ class AgyACPSession:
                 )
                 stop_raw = str(res.get("stopReason", "end_turn")).lower()
                 stop_reason = "max_tokens" if "max" in stop_raw or "length" in stop_raw else "end_turn"
-                if self._event_queue is not None:
-                    await self._event_queue.put({"type": "done", "stop_reason": stop_reason})
+                if self._event_queue is queue:
+                    await queue.put({"type": "done", "stop_reason": stop_reason})
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 LOG.warning("session/prompt error on %s: %s", self.session_key, exc)
-                if self._event_queue is not None:
-                    await self._event_queue.put({"type": "error", "message": str(exc)})
-                    await self._event_queue.put({"type": "done", "stop_reason": "end_turn"})
+                if self._event_queue is queue:
+                    await queue.put({"type": "error", "message": str(exc)})
+                    await queue.put({"type": "done", "stop_reason": "end_turn"})
 
         self._prompt_task = asyncio.create_task(_runner())
 
@@ -385,7 +395,7 @@ class AgyACPSession:
         next_queue: asyncio.Queue[dict[str, Any]],
     ) -> int:
         self.last_active = time.monotonic()
-        self._event_queue = next_queue
+        self._attach_event_queue(next_queue)
         resolved = 0
 
         for item in results:
@@ -860,7 +870,8 @@ class BridgeServer:
         self.check_auth(request)
         body = await request.json()
         raw_sid = str(body.get("session_id") or "").strip()
-        sess = self.sessions.get(raw_sid)
+        clean_sid = re.sub(r"[^a-zA-Z0-9_-]", "_", raw_sid) if raw_sid else ""
+        sess = self.sessions.get(clean_sid) or self.sessions.get(raw_sid)
         if sess is not None:
             await sess.cancel_turn()
         return web.json_response({"ok": True})
@@ -953,37 +964,58 @@ class BridgeServer:
             data = f"data: {json.dumps(obj, ensure_ascii=False, separators=(',', ':'))}\n\n"
             await resp.write(data.encode("utf-8"))
 
-        await write_sse({"type": "model", "model": effective_model})
-
         stop_reason = "end_turn"
         completed_cleanly = False
+        superseded = False
+        client_disconnected = False
         try:
+            await write_sse({"type": "model", "model": effective_model})
             while True:
                 try:
                     evt = await asyncio.wait_for(queue.get(), timeout=15.0)
                 except asyncio.TimeoutError:
+                    if sess._event_queue is not queue:
+                        superseded = True
+                        break
+                    if request.transport is None or request.transport.is_closing():
+                        client_disconnected = True
+                        break
                     await resp.write(b": keepalive\n\n")
                     continue
+
+                if evt.get("type") == "_superseded":
+                    superseded = True
+                    break
+
+                if request.transport is None or request.transport.is_closing():
+                    client_disconnected = True
+                    break
 
                 await write_sse(evt)
                 if evt.get("type") == "done":
                     stop_reason = str(evt.get("stop_reason") or "end_turn")
                     completed_cleanly = True
                     break
-        except (asyncio.CancelledError, ConnectionResetError):
-            if not sess.has_pending_tools():
-                await sess.cancel_turn()
+        except (ConnectionResetError, BrokenPipeError, ClientConnectionError):
+            client_disconnected = True
+            LOG.info("Client disconnected during SSE turn on %s (owner=%s)", session_key, sess._event_queue is queue)
+        except asyncio.CancelledError:
             raise
         finally:
-            if sess._event_queue is queue:
+            is_owner = (sess._event_queue is queue)
+            if is_owner:
                 sess._event_queue = None
-            if not completed_cleanly and not sess.has_pending_tools():
+            if is_owner and not completed_cleanly and not superseded and not sess.has_pending_tools():
                 await sess.cancel_turn()
-            if sess.one_off and stop_reason != "tool_use":
+            if sess.one_off and is_owner and stop_reason != "tool_use":
                 self.sessions.pop(session_key, None)
                 await sess.close_process()
 
-        await resp.write_eof()
+        if not client_disconnected and request.transport is not None and not request.transport.is_closing():
+            try:
+                await resp.write_eof()
+            except (ConnectionResetError, BrokenPipeError, ClientConnectionError):
+                pass
         return resp
 
     async def _collect_non_streaming(
@@ -1004,6 +1036,8 @@ class BridgeServer:
             while True:
                 evt = await asyncio.wait_for(queue.get(), timeout=600.0)
                 etype = evt.get("type")
+                if etype == "_superseded":
+                    break
                 if etype == "text":
                     text_parts.append(str(evt.get("text", "")))
                 elif etype == "thinking":
